@@ -6,7 +6,7 @@
 #include <cstring>
 
 // Teensy 4.1 bench test. Remove the propellers for the initial checkout.
-constexpr int motorPins[] = {3, 4, 5, 6};
+constexpr int motorPins[] = {2, 3, 4, 5};
 constexpr int stopPulseUs = 1000;
 constexpr int maxBenchPulseUs = 1100;
 constexpr int pwmPeriodUs = 20000;
