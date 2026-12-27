@@ -3,14 +3,14 @@
 #include <cstring>
 
 // Teensy 4.1 bench test. Remove the propellers for the initial checkout.
-constexpr uint8_t motorPins[] = {3, 4, 5, 6};
+constexpr int motorPins[] = {3, 4, 5, 6};
 constexpr int stopPulseUs = 1000;
 constexpr int maxBenchPulseUs = 1100;
-constexpr uint32_t pwmPeriodUs = 20000;
-constexpr unsigned pwmBits = 16;
+constexpr int pwmPeriodUs = 20000;
+constexpr int pwmBits = 16;
 constexpr int armThrottleMax = 5;
-constexpr uint32_t linkTimeoutMs = 500;
-constexpr uint32_t ackIntervalMs = 100;
+constexpr int linkTimeoutMs = 500;
+constexpr int ackIntervalMs = 100;
 constexpr size_t maxLineBytes = 180;
 
 // Field order here is for indexing only. The dashboard may send fields in any order.
@@ -27,14 +27,14 @@ bool linkActive = false;
 bool killActive = false;
 int axes[4] = {};
 int motorPulseUs = stopPulseUs;
-uint32_t lastCommandMs = 0;
-uint32_t lastAckMs = 0;
+decltype(millis()) lastCommandMs = 0;
+decltype(millis()) lastAckMs = 0;
 char inputLine[maxLineBytes];
 size_t inputLength = 0;
 bool discardLine = false;
 
 void setMotorPulse(int pulseUs) {
-  const uint32_t duty = (pulseUs * (1u << pwmBits) + pwmPeriodUs / 2) / pwmPeriodUs;
+  const int duty = (pulseUs * (1 << pwmBits) + pwmPeriodUs / 2) / pwmPeriodUs;
   motorPulseUs = pulseUs;
   for (const auto pin : motorPins) {
     analogWrite(pin, duty);
@@ -66,7 +66,7 @@ bool parseCommand(const char* cursor, int (&fields)[FIELD_COUNT]) {
   skipSpaces(cursor);
   if (*cursor++ != '{') return false;
 
-  unsigned seen = 0;
+  int seen = 0;
   for (int entry = 0; entry < FIELD_COUNT; ++entry) {
     skipSpaces(cursor);
     if (*cursor++ != '"') return false;
@@ -81,8 +81,8 @@ bool parseCommand(const char* cursor, int (&fields)[FIELD_COUNT]) {
             strncmp(key, fieldNames[field], keyLength) != 0)) {
       ++field;
     }
-    if (field == FIELD_COUNT || (seen & (1u << field))) return false;
-    seen |= 1u << field;
+    if (field == FIELD_COUNT || (seen & (1 << field))) return false;
+    seen |= 1 << field;
     skipSpaces(cursor);
     if (*cursor++ != ':') return false;
     skipSpaces(cursor);
@@ -178,7 +178,7 @@ void sendAck() {
       throttleNotLow ? " THROTTLE_NOT_LOW" : "");
   if (length > 0 && static_cast<size_t>(length) < sizeof(ack) &&
       Serial.availableForWrite() >= length) {
-    Serial.write(reinterpret_cast<const uint8_t*>(ack), static_cast<size_t>(length));
+    Serial.print(ack);
   }
 }
 
@@ -193,7 +193,7 @@ void setup() {
 }
 
 void loop() {
-  const uint32_t now = millis();
+  const auto now = millis();
   if (!Serial) {
     if (linkActive) loseLink();
     inputLength = 0;
