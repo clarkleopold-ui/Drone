@@ -1,4 +1,7 @@
 #include <Arduino.h>
+#include <Wire.h>
+#include <SparkFun_BNO080_Arduino_Library.h>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -12,6 +15,14 @@ constexpr int armThrottleMax = 5;
 constexpr int linkTimeoutMs = 500;
 constexpr int ackIntervalMs = 100;
 constexpr size_t maxLineBytes = 180;
+constexpr int imuAddresses[] = {0x4B, 0x4A};
+constexpr int imuSdaPin = 18;
+constexpr int imuSclPin = 19;
+constexpr int imuIntPin = 255;  // Set to the Teensy pin wired to INT, if connected.
+constexpr int imuClockHz = 100000;
+constexpr int imuReportMs = 10;
+constexpr int imuStaleMs = 50;
+constexpr int maxArmedImuReadMs = 20;
 
 // Field order here is for indexing only. The dashboard may send fields in any order.
 enum Field { LX, LY, RX, RY, CROSS, CIRCLE, SQUARE, TRIANGLE, L1, R1, FIELD_COUNT };
@@ -32,6 +43,15 @@ decltype(millis()) lastAckMs = 0;
 char inputLine[maxLineBytes];
 size_t inputLength = 0;
 bool discardLine = false;
+BNO080 imu;
+bool imuConfigured = false;
+bool imuHasSample = false;
+bool imuRestartPending = false;
+decltype(millis()) lastImuPollMs = 0;
+decltype(millis()) lastImuSampleMs = 0;
+float rollDeg = 0.0f;
+float pitchDeg = 0.0f;
+float yawDeg = 0.0f;
 
 void setMotorPulse(int pulseUs) {
   const int duty = (pulseUs * (1 << pwmBits) + pwmPeriodUs / 2) / pwmPeriodUs;
@@ -168,14 +188,84 @@ void readUsb() {
   }
 }
 
+bool initializeImu() {
+  Wire.setSDA(imuSdaPin);
+  Wire.setSCL(imuSclPin);
+  Wire.begin();
+  Wire.setClock(imuClockHz);
+  for (const int address : imuAddresses) {
+    Wire.beginTransmission(address);
+    if (Wire.endTransmission() == 0 && imu.begin(address, Wire, imuIntPin)) {
+      imu.hasReset();  // Clear the reset notification from startup.
+      imu.enableRotationVector(imuReportMs);
+      return true;
+    }
+  }
+  return false;
+}
+
+void pollImu() {
+  const auto now = millis();
+  if (!imuConfigured || now - lastImuPollMs < imuReportMs) return;
+  lastImuPollMs = now;
+
+  if (imuRestartPending) {
+    if (!armed) {
+      imu.enableRotationVector(imuReportMs);
+      imuRestartPending = false;
+    }
+    return;
+  }
+
+  const int report = imu.getReadings();
+  const auto finished = millis();
+  if (armed && finished - now >= maxArmedImuReadMs) disarm();
+  if (imu.hasReset()) {
+    imuHasSample = false;
+    imuRestartPending = true;
+    return;
+  }
+  if (report != SENSOR_REPORTID_ROTATION_VECTOR) return;
+
+  const float roll = imu.getRoll() * RAD_TO_DEG;
+  const float pitch = imu.getPitch() * RAD_TO_DEG;
+  const float yaw = imu.getYaw() * RAD_TO_DEG;
+  if (std::isfinite(roll) && std::isfinite(pitch) && std::isfinite(yaw)) {
+    rollDeg = roll;
+    pitchDeg = pitch;
+    yawDeg = yaw;
+    lastImuSampleMs = finished;
+    imuHasSample = true;
+  }
+}
+
+void formatAngle(char (&number)[12], float degrees) {
+  const int hundredths = static_cast<int>(std::lround(degrees * 100.0f));
+  const int magnitude = hundredths < 0 ? -hundredths : hundredths;
+  snprintf(number, sizeof(number), "%s%d.%02d", hundredths < 0 ? "-" : "",
+           magnitude / 100, magnitude % 100);
+}
+
 void sendAck() {
-  char ack[180];
+  char imuFields[100] = " IMU_ERROR";
+  if (imuHasSample && millis() - lastImuSampleMs < imuStaleMs) {
+    char roll[12], pitch[12], yaw[12];
+    formatAngle(roll, rollDeg);
+    formatAngle(pitch, pitchDeg);
+    formatAngle(yaw, yawDeg);
+    // The dashboard expects a UTF-8 degree sign in each angle label.
+    snprintf(imuFields, sizeof(imuFields),
+             " Roll [\xC2\xB0]: %s Pitch [\xC2\xB0]: %s Yaw [\xC2\xB0]: %s",
+             roll, pitch, yaw);
+  }
+
+  char ack[240];
   const int length = snprintf(
-      ack, sizeof(ack), "ACK motor_pwm=%d %d %d %d lx=%d ly=%d rx=%d ry=%d%s%s%s%s\n",
+      ack, sizeof(ack), "ACK motor_pwm=%d %d %d %d lx=%d ly=%d rx=%d ry=%d%s%s%s%s%s\n",
       motorPulseUs, motorPulseUs, motorPulseUs, motorPulseUs,
       axes[LX], axes[LY], axes[RX], axes[RY], armed ? "" : " MOTOR_LOCKED",
       killActive ? " KILL" : "", linkActive ? "" : " FAILSAFE",
-      throttleNotLow ? " THROTTLE_NOT_LOW" : "");
+      throttleNotLow ? " THROTTLE_NOT_LOW" : "", imuFields);
   if (length > 0 && static_cast<size_t>(length) < sizeof(ack) &&
       Serial.availableForWrite() >= length) {
     Serial.print(ack);
@@ -190,6 +280,7 @@ void setup() {
   }
   disarm();
   Serial.begin(115200);
+  imuConfigured = initializeImu();
 }
 
 void loop() {
@@ -207,8 +298,10 @@ void loop() {
   }
 
   readUsb();
-  if (now - lastAckMs >= ackIntervalMs) {
-    lastAckMs = now;
+  pollImu();
+  const auto afterImu = millis();
+  if (afterImu - lastAckMs >= ackIntervalMs) {
+    lastAckMs = afterImu;
     sendAck();
   }
 }
